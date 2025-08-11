@@ -3,7 +3,11 @@ import google.generativeai as genai
 import docx
 import json
 import io
-import fitz  # NEW IMPORT for PyMuPDF to read PDFs
+import fitz  # PyMuPDF to read PDFs
+import os
+
+# --- CONFIG ---
+TEMPLATES_DIR = "templates"
 
 # --- Page Configuration ---
 st.set_page_config(
@@ -27,7 +31,7 @@ for key, value in initial_state.items():
 
 # --- Main App UI ---
 st.title("📄 Direct Document Assistant")
-st.write("Upload a `.docx` or `.pdf` template, and the AI will help you fill it out.")
+st.write("Select a `.docx` or `.pdf` template from the repository, and the AI will help you fill it out.")
 
 # --- Sidebar for API Key Configuration ---
 with st.sidebar:
@@ -51,22 +55,36 @@ if not st.session_state.api_key_configured:
     st.stop()
 
 # ==============================================================================
-# PHASE 1: INITIAL - File Upload and Analysis
+# PHASE 1: INITIAL - Template Selection and Analysis
 # ==============================================================================
 if st.session_state.phase == "initial":
-    st.header("Step 1: Upload and Analyze Your Document")
-    # MODIFIED: File uploader now accepts both .docx and .pdf files
-    uploaded_file = st.file_uploader(
-        "Choose a Word or PDF document template",
-        type=['docx', 'pdf']
+    st.header("Step 1: Choose and Analyze a Document")
+
+    # List templates
+    if not os.path.exists(TEMPLATES_DIR):
+        st.error(f"Templates folder not found: {TEMPLATES_DIR}")
+        st.stop()
+
+    available_templates = [
+        f for f in os.listdir(TEMPLATES_DIR)
+        if f.lower().endswith(('.docx', '.pdf'))
+    ]
+
+    if not available_templates:
+        st.error("No templates found in the templates folder.")
+        st.stop()
+
+    selected_template = st.selectbox(
+        "Choose a template from the repository",
+        available_templates
     )
 
-    if uploaded_file:
+    if selected_template:
+        file_path = os.path.join(TEMPLATES_DIR, selected_template)
         raw_template_text = ""
         try:
-            # --- NEW: Logic to handle different file types ---
-            if uploaded_file.name.endswith('.docx'):
-                document = docx.Document(uploaded_file)
+            if selected_template.endswith('.docx'):
+                document = docx.Document(file_path)
                 full_text = []
                 for para in document.paragraphs:
                     full_text.append(para.text)
@@ -76,14 +94,12 @@ if st.session_state.phase == "initial":
                             full_text.append(cell.text)
                 raw_template_text = "\n".join(full_text)
 
-            elif uploaded_file.name.endswith('.pdf'):
-                # Use PyMuPDF to open the PDF from the uploaded file's bytes
-                with fitz.open(stream=uploaded_file.getvalue(), filetype="pdf") as doc:
+            elif selected_template.endswith('.pdf'):
+                with fitz.open(file_path) as doc:
                     full_text = [page.get_text() for page in doc]
                 raw_template_text = "\n".join(full_text)
-            # --- END OF NEW LOGIC ---
 
-            # Clean and de-duplicate the extracted text
+            # Clean and deduplicate
             lines = raw_template_text.split('\n')
             unique_lines = []
             for line in lines:
@@ -101,7 +117,7 @@ if st.session_state.phase == "initial":
 
         if st.button("Analyze Document to Create Form", type="primary"):
             if not st.session_state.template_content.strip():
-                st.error("Could not find any text in the uploaded document. Please ensure the document is not empty or an image.")
+                st.error("Could not find any text in the selected document.")
             else:
                 with st.spinner("AI is analyzing the document..."):
                     prompt_for_analysis = f"""
@@ -138,8 +154,8 @@ elif st.session_state.phase == "form_displayed":
 
     if not st.session_state.questionnaire or not st.session_state.questionnaire.get("required_inputs"):
         st.warning("The AI could not find any placeholders to fill in your document.")
-        st.warning("Please ensure your template contains variables in square brackets, like `[Your Placeholder]`.")
-        if st.button("Try a different file"):
+        st.warning("Ensure your template contains variables in square brackets like `[Placeholder]`.")
+        if st.button("Choose a different template"):
             st.session_state.phase = "initial"
             st.rerun()
     else:
@@ -151,10 +167,10 @@ elif st.session_state.phase == "form_displayed":
                 field_type = item.get("type", "text")
 
                 if field_type == "number":
-                    user_answers[field_name] = st.number_input(question, step=1, value=None)
+                    user_answers[field_name] = st.number_input(question, step=1)
                 elif field_type == "date":
                     user_answers[field_name] = st.text_input(question, help="Recommended format: YYYY-MM-DD")
-                else: # Default to text input
+                else:
                     user_answers[field_name] = st.text_input(question)
 
             submitted = st.form_submit_button("Generate Final Document", type="primary")
@@ -174,7 +190,7 @@ elif st.session_state.phase in ["generating", "complete"]:
             You will be given the original document template and a JSON object containing the user's answers.
             Replace every placeholder in the original template with the corresponding value from the user's answers.
 
-            IMPORTANT: Your entire response must be ONLY the final, clean document text. Do not add any commentary, titles, explanations, or markdown formatting. Ensure to only generate the contract in German.
+            IMPORTANT: Your entire response must be ONLY the final, clean document text. Do not add commentary, titles, explanations, or markdown formatting. Ensure the contract is in German.
 
             ---
             ORIGINAL TEMPLATE:
